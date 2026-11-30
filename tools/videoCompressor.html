@@ -86,6 +86,19 @@
       font-weight: bold;
     }
 
+    #formatSel {
+      flex: 1;
+      min-width: 200px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card-bg);
+      color: var(--text-main);
+      font-size: 14px;
+      font-family: inherit;
+      cursor: pointer;
+    }
+
     details summary {
       cursor: pointer;
       font-size: 13px;
@@ -247,6 +260,11 @@
           </div>
         </div>
 
+        <div class="preset-row">
+          <span>輸出格式</span>
+          <select id="formatSel" aria-label="輸出格式"></select>
+        </div>
+
         <details>
           <summary>進階設定（位元率 / 解析度）</summary>
           <div class="adv-grid">
@@ -267,7 +285,7 @@
         </details>
 
         <p class="hint">
-          輸出格式：<span id="fmtLabel">檢查中…</span><br>
+          <span id="fmtWarn" style="display: none;"></span>
           壓縮方式是「邊播放邊重新錄製」，所需時間約等於影片長度；處理中請勿切換分頁或讓電腦休眠，否則畫面會卡住。
         </p>
       </div>
@@ -287,18 +305,37 @@
     const AUDIO_BPS = 128000;
     const MIN_VIDEO_BPS = 200000;
 
-    const MIME_CANDIDATES = [
-      { mime: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4', label: 'MP4 (H.264 / AAC)' },
-      { mime: 'video/mp4', ext: 'mp4', label: 'MP4' },
-      { mime: 'video/webm;codecs=vp9,opus', ext: 'webm', label: 'WebM (VP9 / Opus)' },
-      { mime: 'video/webm;codecs=vp8,opus', ext: 'webm', label: 'WebM (VP8 / Opus)' },
-      { mime: 'video/webm', ext: 'webm', label: 'WebM' }
+    // 每種格式依序試，取第一個這台瀏覽器支援的編碼組合
+    const FORMATS = [
+      {
+        key: 'mp4', ext: 'mp4', name: 'MP4',
+        candidates: [
+          { mime: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', label: 'MP4 (H.264 / AAC)' },
+          { mime: 'video/mp4', label: 'MP4' }
+        ]
+      },
+      {
+        key: 'webm', ext: 'webm', name: 'WebM',
+        candidates: [
+          { mime: 'video/webm;codecs=vp9,opus', label: 'WebM (VP9 / Opus)' },
+          { mime: 'video/webm;codecs=vp8,opus', label: 'WebM (VP8 / Opus)' },
+          { mime: 'video/webm', label: 'WebM' }
+        ]
+      }
     ];
 
-    const OUTPUT = (function () {
-      if (!window.MediaRecorder) return null;
-      return MIME_CANDIDATES.find(c => MediaRecorder.isTypeSupported(c.mime)) || null;
+    // 只留下真的能用的格式
+    const AVAILABLE = (function () {
+      if (!window.MediaRecorder) return [];
+      return FORMATS.map(f => {
+        const hit = f.candidates.find(c => MediaRecorder.isTypeSupported(c.mime));
+        return hit ? { key: f.key, ext: f.ext, name: f.name, mime: hit.mime, label: hit.label } : null;
+      }).filter(Boolean);
     })();
+
+    function getFormat() {
+      return AVAILABLE.find(f => f.key === $('#formatSel').val()) || AVAILABLE[0] || null;
+    }
 
     // entries: { file, url, width, height, duration, blob, status, canceled }
     let entries = [];
@@ -374,7 +411,9 @@
 
       const out = targetSize(en.width, en.height);
       $item.find('.file-meta').text(
-        `${en.width}×${en.height} → ${out.w}×${out.h} · ${formatTime(en.duration)}${en.hasAudio ? '' : ' · 無音訊'}`
+        `${en.width}×${en.height} → ${out.w}×${out.h} · ${formatTime(en.duration)}`
+        + (en.hasAudio ? '' : ' · 無音訊')
+        + (en.blob && en.outFmt ? ' · 已輸出 ' + en.outFmt.name : '')
       );
 
       const head = `原始 ${formatBytes(en.file.size)} → `;
@@ -486,7 +525,8 @@
     // ==========================================
     function compressEntry(en, i) {
       return new Promise((resolve, reject) => {
-        if (!OUTPUT) { reject(new Error('這個瀏覽器不支援 MediaRecorder')); return; }
+        const fmt = getFormat();
+        if (!fmt) { reject(new Error('這個瀏覽器不支援 MediaRecorder')); return; }
 
         const video = document.createElement('video');
         video.src = en.url;
@@ -527,7 +567,7 @@
             }
 
             rec = new MediaRecorder(stream, {
-              mimeType: OUTPUT.mime,
+              mimeType: fmt.mime,
               videoBitsPerSecond: targetBitrate(out.w, out.h),
               audioBitsPerSecond: AUDIO_BPS
             });
@@ -540,7 +580,8 @@
               settled = true;
               cleanup();
               if (en.canceled) { resolve(null); return; }
-              resolve(new Blob(chunks, { type: OUTPUT.mime }));
+              en.outFmt = fmt;            // 記住這支是用哪個格式產出的
+              resolve(new Blob(chunks, { type: fmt.mime }));
             };
 
             const drawFrame = () => {
@@ -599,9 +640,11 @@
     }
 
     function downloadEntry(en) {
+      // 副檔名跟著「當初產出這支檔案的格式」，不是跟著目前選單
+      const ext = (en.outFmt || getFormat() || { ext: 'webm' }).ext;
       const link = document.createElement('a');
       link.href = URL.createObjectURL(en.blob);
-      link.download = en.file.name.replace(/\.[^/.]+$/, '') + '_min.' + OUTPUT.ext;
+      link.download = en.file.name.replace(/\.[^/.]+$/, '') + '_min.' + ext;
       link.click();
       URL.revokeObjectURL(link.href);
     }
@@ -610,8 +653,31 @@
     // 事件綁定
     // ==========================================
     $(document).ready(function () {
-      $('#fmtLabel').text(OUTPUT ? OUTPUT.label : '這個瀏覽器不支援影片錄製，無法使用本工具');
-      if (!OUTPUT) $('#drop-zone, #btnAll').css({ opacity: 0.5, pointerEvents: 'none' });
+      // 把這台瀏覽器支援的格式填進選單
+      if (AVAILABLE.length) {
+        $('#formatSel').html(AVAILABLE.map(f => `<option value="${f.key}">${f.label}</option>`).join(''));
+      } else {
+        $('#formatSel').prop('disabled', true);
+        $('#fmtWarn').text('這個瀏覽器不支援影片錄製，無法使用本工具。').show();
+        $('#drop-zone, #btnAll').css({ opacity: 0.5, pointerEvents: 'none' });
+      }
+
+      // WebM：瀏覽器錄製時不會把總長度寫進檔頭，先講清楚
+      function updateFormatNote() {
+        const f = getFormat();
+        if (!f) return;
+        if (f.key === 'webm') {
+          $('#fmtWarn').html('WebM 是瀏覽器即時錄製產生的，總長度不會寫進檔頭，部分播放器或剪輯軟體會顯示「長度不明」，但畫面與聲音都是完整的。需要長度正確的檔案請選 MP4。<br>').show();
+        } else {
+          $('#fmtWarn').hide().empty();
+        }
+      }
+      updateFormatNote();
+
+      $('#formatSel').on('change', function () {
+        updateFormatNote();
+        renderAll();
+      });
 
       const $dz = $('#drop-zone');
       $dz.on('click', () => $('#fileInput').click());

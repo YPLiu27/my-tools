@@ -51,6 +51,7 @@
       padding: 15px;
       border-radius: 10px;
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 10px;
     }
@@ -63,6 +64,34 @@
     .controls label {
       flex-shrink: 0;
       white-space: nowrap;
+    }
+
+    .controls select {
+      flex: 1 1 140px;
+      min-width: 0;
+      padding: 6px 8px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card-bg);
+      color: var(--text-main);
+      font-size: 14px;
+      font-family: inherit;
+      cursor: pointer;
+    }
+
+    .controls input[type="color"] {
+      width: 42px;
+      height: 30px;
+      padding: 2px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--card-bg);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .controls.disabled {
+      opacity: 0.45;
     }
 
     #qualityValue {
@@ -186,8 +215,8 @@
 <body>
 
 <div class="container">
-  <h2 style="margin-top: 0; margin-left: 0; margin-right: 0;">萬用圖片轉 WebP</h2>
-  <p style="font-size: 14px; color: #888; margin-bottom: 20px;">支援 PNG, JPG, HEIC 轉 WebP</p>
+  <h2 style="margin-top: 0; margin-left: 0; margin-right: 0;">萬用圖片格式轉換</h2>
+  <p style="font-size: 14px; color: #888; margin-bottom: 20px;">PNG / JPG / HEIC / WebP 互轉</p>
   <div class="card">
     <div id="drop-zone">
       <p>拖曳圖片至此，或點擊選擇</p>
@@ -196,6 +225,17 @@
     </div>
 
     <div class="controls">
+      <label for="outFormat" style="font-size: 14px;">輸出格式</label>
+      <select id="outFormat">
+        <option value="webp">WebP</option>
+        <option value="png">PNG（無損）</option>
+        <option value="jpg">JPG</option>
+      </select>
+      <label for="bgColor" id="bgLabel" style="font-size: 14px; display: none;">透明底色</label>
+      <input type="color" id="bgColor" value="#ffffff" style="display: none;" aria-label="透明區域填充顏色">
+    </div>
+
+    <div class="controls" id="qualityRow">
       <label for="quality" style="font-size: 14px;">品質</label>
       <input type="range" id="quality" min="0.1" max="1.0" step="0.01" value="0.85">
       <span id="qualityValue"><input type="number" id="qNum" min="10" max="100" step="1" value="85" aria-label="壓縮品質百分比">%</span>
@@ -230,6 +270,13 @@
   function getFormattedHour() {
     return String(new Date().getHours()).padStart(2, '0');
   }
+
+  // --- 可輸出的格式 ---
+  const OUT_FORMATS = {
+    webp: { key: 'webp', mime: 'image/webp', ext: 'webp', name: 'WebP', lossy: true, alpha: true },
+    png: { key: 'png', mime: 'image/png', ext: 'png', name: 'PNG', lossy: false, alpha: true },
+    jpg: { key: 'jpg', mime: 'image/jpeg', ext: 'jpg', name: 'JPG', lossy: true, alpha: false }
+  };
 
   // --- 轉檔邏輯 ---
   const fileInput = document.getElementById('fileInput');
@@ -292,7 +339,7 @@
     // 重畫後把既有狀態補回去
     entries.forEach((en, i) => {
       if (en.failed) markStatus(i, '失敗', '#f8d7da', '#842029');
-      else if (en.done) markStatus(i, '已轉 WebP', '#d1e7dd', '#0f5132');
+      else if (en.done) markStatus(i, '已轉 ' + (en.outFmt ? en.outFmt.name : ''), '#d1e7dd', '#0f5132');
       renderSize(i, en);
     });
   }
@@ -300,6 +347,8 @@
   // --- 滑桿 / 數字框雙向連動 ---
   const qInput = document.getElementById('quality');
   const qNum = document.getElementById('qNum');
+  const outFormat = document.getElementById('outFormat');
+  const bgColor = document.getElementById('bgColor');
 
   // 以數字框為準
   function getQuality() {
@@ -307,6 +356,30 @@
     if (!Number.isFinite(v)) v = 85;
     return Math.min(100, Math.max(10, v)) / 100;
   }
+
+  function getFormat() {
+    return OUT_FORMATS[outFormat.value] || OUT_FORMATS.webp;
+  }
+
+  // 目前這組設定的識別字串，用來判斷某個項目需不需要重算
+  function settingsKey() {
+    const fmt = getFormat();
+    return [fmt.key, fmt.lossy ? getQuality() : 'lossless', fmt.alpha ? '' : bgColor.value].join('|');
+  }
+
+  // PNG 是無損的，品質設定對它沒有作用；JPG 才需要透明底色
+  function syncControls() {
+    const fmt = getFormat();
+    $('#qualityRow').toggleClass('disabled', !fmt.lossy);
+    qInput.disabled = !fmt.lossy;
+    qNum.disabled = !fmt.lossy;
+    const showBg = !fmt.alpha;
+    $('#bgLabel, #bgColor').css('display', showBg ? '' : 'none');
+  }
+
+  outFormat.onchange = () => { syncControls(); renderList(); scheduleEstimate(); };
+  bgColor.oninput = scheduleEstimate;
+  syncControls();
 
   function scheduleEstimate() {
     clearTimeout(qTimer);
@@ -335,7 +408,7 @@
     scheduleEstimate();
   };
 
-  // --- 單一檔案轉 WebP（HEIC 先解成 JPEG，解過就快取起來）---
+  // --- 單一檔案轉成目前選的格式（HEIC 先解成 JPEG，解過就快取起來）---
   async function convertEntry(en, quality) {
     if (!en.source) {
       if (en.isHeic) {
@@ -346,15 +419,26 @@
       }
     }
 
+    const fmt = getFormat();
+    const key = settingsKey();
+
     const img = await createImageBitmap(en.source);
     canvas.width = img.width;
     canvas.height = img.height;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // JPG 沒有透明通道，先鋪一層底色，否則透明處會變黑
+    if (!fmt.alpha) {
+      ctx.fillStyle = bgColor.value;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    en.blob = await new Promise(res => canvas.toBlob(res, 'image/webp', quality));
-    en.q = quality;
+    en.blob = await new Promise(res => canvas.toBlob(res, fmt.mime, fmt.lossy ? quality : undefined));
+    en.outFmt = fmt;
+    en.q = key;
     img.close();
     return en.blob;
   }
@@ -366,7 +450,8 @@
     if (en.failed) { el.innerText = head + '轉檔失敗'; return; }
     if (!en.blob) { el.innerText = head + (en.isHeic ? '轉檔後計算' : '計算中…'); return; }
     const ratio = Math.round((1 - en.blob.size / en.file.size) * 100);
-    el.innerText = `${head}${en.done ? '實際' : '預計'} ${formatBytes(en.blob.size)} (${ratio < 0 ? '+' : '-'}${Math.abs(ratio)}%)`;
+    const sign = ratio === 0 ? '' : (ratio < 0 ? '+' : '-');
+    el.innerText = `${head}${en.done ? '實際' : '預計'} ${formatBytes(en.blob.size)} (${sign}${Math.abs(ratio)}%)`;
   }
 
   // --- 以目前品質實際轉一次，取得精準的預計大小（HEIC 除外，解碼太慢）---
@@ -377,7 +462,7 @@
     for (let i = 0; i < entries.length; i++) {
       const en = entries[i];
       if (en.isHeic && !en.source) continue; // 尚未解過的 HEIC 不預估
-      if (en.blob && en.q === getQuality()) { renderSize(i, en); continue; }  // 這個品質已經算過
+      if (en.blob && en.q === settingsKey()) { renderSize(i, en); continue; }  // 這組設定已經算過
       en.done = false;
       try {
         await convertEntry(en, getQuality());
@@ -426,9 +511,11 @@
       if (en.failed) { markStatus(i, '失敗', '#f8d7da', '#842029'); return; }
     }
 
+    // 副檔名跟著「當初產出這張圖的格式」，不是跟著目前選單
+    const ext = (en.outFmt || getFormat()).ext;
     const link = document.createElement('a');
     link.href = URL.createObjectURL(en.blob);
-    link.download = en.file.name.replace(/\.[^/.]+$/, "") + ".webp";
+    link.download = en.file.name.replace(/\.[^/.]+$/, "") + "." + ext;
     link.click();
     URL.revokeObjectURL(link.href);
   };
@@ -446,8 +533,9 @@
     convertBtn.disabled = true;
     const zip = new JSZip();
     const quality = getQuality();
+    const fmt = getFormat();
     const token = ++runToken;
-    let totalOrigin = 0, totalWebp = 0;
+    let totalOrigin = 0, totalOut = 0;
 
     for (let i = 0; i < entries.length; i++) {
         const en = entries[i];
@@ -457,13 +545,13 @@
             en.failed = false;
             en.done = true;
 
-            zip.file(en.file.name.replace(/\.[^/.]+$/, "") + ".webp", en.blob);
+            zip.file(en.file.name.replace(/\.[^/.]+$/, "") + "." + fmt.ext, en.blob);
             totalOrigin += en.file.size;
-            totalWebp += en.blob.size;
+            totalOut += en.blob.size;
 
             // 即時更新清單中轉檔後的檔案大小與成功狀態
             renderSize(i, en);
-            markStatus(i, '已轉 WebP', '#d1e7dd', '#0f5132');
+            markStatus(i, '已轉 ' + fmt.name, '#d1e7dd', '#0f5132');
         } catch (err) {
             console.error("檔案處理失敗:", en.file.name, err);
             en.failed = true;
@@ -477,10 +565,10 @@
     const link = document.createElement('a');
     link.href = URL.createObjectURL(content);
 
-    // 下載檔名：日期 + 時 + 實際縮減率 (例如: webp_20261123_14_-62pct.zip)
-    const ratio = totalOrigin > 0 ? Math.round((1 - totalWebp / totalOrigin) * 100) : 0;
+    // 下載檔名：格式 + 日期 + 時 + 實際縮減率 (例如: webp_20261123_14_-62pct.zip)
+    const ratio = totalOrigin > 0 ? Math.round((1 - totalOut / totalOrigin) * 100) : 0;
     const ratioTag = `${ratio < 0 ? '+' : '-'}${Math.abs(ratio)}pct`;
-    link.download = `webp_${getFormattedDate()}_${getFormattedHour()}_${ratioTag}.zip`;
+    link.download = `${fmt.key}_${getFormattedDate()}_${getFormattedHour()}_${ratioTag}.zip`;
     link.click();
     URL.revokeObjectURL(link.href);
 
